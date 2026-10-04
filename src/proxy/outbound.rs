@@ -433,6 +433,7 @@ impl OutboundConnection {
             ssl,
             peer.clone(),
             webpki::KeyUsage::server_auth(),
+            self.pi.crl_manager.clone(),
         )?;
         // Spawn inner CONNECT tunnel
         let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
