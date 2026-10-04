@@ -88,6 +88,7 @@ impl Outbound {
             self.pi.socket_factory.clone(),
             self.pi.local_workload_information.clone(),
             self.pi.crl_manager.clone(),
+            self.pi.trust_domain_manager.clone(),
             self.pi.metrics.clone(),
         );
         let pi = self.pi.clone();
@@ -398,8 +399,11 @@ impl OutboundConnection {
             dst: req.actual_destination,
         };
 
-        let connector =
-            cert.outbound_connector(wl_key.dst_id.clone(), self.pi.crl_manager.clone())?;
+        let connector = cert.outbound_connector_with_trust_domains(
+            wl_key.dst_id.clone(),
+            self.pi.crl_manager.clone(),
+            self.pi.trust_domain_manager.as_ref(),
+        )?;
         let tls_stream = super::with_deadline(
             deadline,
             super::HBONEHandshakeStage::InnerTls,
@@ -421,17 +425,29 @@ impl OutboundConnection {
             tls::identity(&x509_cert)
         };
 
+        let peer = peer_identity
+            .clone()
+            .ok_or(Error::ConnectionTrackingFailed)?;
+        let trust_domain = cert.register_peer(
+            self.pi.trust_domain_manager.as_ref(),
+            ssl,
+            peer.clone(),
+            webpki::KeyUsage::server_auth(),
+        )?;
         // Spawn inner CONNECT tunnel
         let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
         // Enforce CRL revocation on this inner tunnel for its lifetime
         let revocation = self.pi.crl_manager.as_ref().map(|crl_manager| {
-            crl_manager.register(crate::tls::revocation::ConnRegistration::from_conn(
-                ssl,
-                peer_identity.clone(),
-                cert.root_store(),
-                webpki::KeyUsage::server_auth(),
-                crate::proxy::metrics::Reporter::source,
-            ))
+            crl_manager.register(
+                crate::tls::revocation::ConnRegistration::from_conn(
+                    ssl,
+                    Some(peer),
+                    trust_domain.roots.current(),
+                    webpki::KeyUsage::server_auth(),
+                    crate::proxy::metrics::Reporter::source,
+                )
+                .with_peer_roots(trust_domain.roots.clone()),
+            )
         });
         let mut sender = super::with_deadline(
             deadline,
@@ -442,6 +458,7 @@ impl OutboundConnection {
                 drain_rx,
                 wl_key,
                 revocation,
+                Some(trust_domain),
             ),
         )
         .await?;
@@ -1118,6 +1135,7 @@ mod tests {
                 cfg.clone(),
                 sock_fact,
                 local_workload_information.clone(),
+                None,
                 None,
                 test_proxy_metrics(),
             ),
@@ -2278,6 +2296,7 @@ mod tests {
                 sock_fact,
                 local_workload_information.clone(),
                 None,
+                None,
                 test_proxy_metrics(),
             ),
             hbone_port: cfg.inbound_addr.port(),
@@ -2388,6 +2407,7 @@ mod tests {
                 cfg.clone(),
                 sock_fact,
                 local_workload_information,
+                None,
                 None,
                 test_proxy_metrics(),
             ),
