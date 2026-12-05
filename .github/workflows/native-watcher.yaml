@@ -2,7 +2,7 @@ name: Native watcher
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, release-1.31.5-drj.1]
 
 permissions:
   contents: read
